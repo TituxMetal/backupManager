@@ -11,7 +11,7 @@
 # Global variables
 TEST_MODE=false
 BASE_DIR=./testEnv
-SERVERS=(andrew laura mary homelab)
+SERVERS=(andrew laura homelab)
 
 # Function to print a message with formatting
 # Usage: printMessage <message>
@@ -255,7 +255,7 @@ syncBackups() {
 # Function: selectBackupTask
 # Description: Displays a menu of backup tasks and performs the selected task based on user input.
 selectBackupTask() {
-  local servers=("andrew" "laura" "mary" "homelab")
+  local servers=("andrew" "laura" "homelab")
 
   echo "1. Backup local AllDataZ to homelab"
   echo "2. Backup virt-manager"

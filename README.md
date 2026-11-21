@@ -75,7 +75,6 @@ The script is configured to backup data from the following servers:
 
 - **`andrew`**
 - **`laura`**
-- **`mary`**
 - **`homelab`**
 
 You can modify the `SERVERS` array in the script to include or exclude servers as needed.
