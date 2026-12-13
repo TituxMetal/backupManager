@@ -8,7 +8,7 @@
 #
 # Run from the clone:
 #   ./install.sh
-#   PREFIX=/usr/local/bin sudo ./install.sh
+#   PREFIX="$HOME/.local/bin" ./install.sh
 
 set -u
 
@@ -52,7 +52,7 @@ fi
 # The installed copy cannot know where the clone lives, so nothing is updated
 # automatically: a difference between both files is surfaced instead.
 if [ -f "$TARGET" ] && ! diff -q "$SOURCE" "$TARGET" > /dev/null 2>&1; then
-  echo "Warning: $TARGET differs from the copy being installed."
+  echo "Warning: $TARGET differs from the copy being installed, overwriting it."
 fi
 
 if ! install -m 755 "$SOURCE" "$TARGET"; then

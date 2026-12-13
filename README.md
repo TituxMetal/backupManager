@@ -29,12 +29,13 @@ cd backupManager
 
 `install.sh` copies `backupManager.sh` to `${PREFIX:-$HOME/bin}/` with mode `755`, checks that
 `rsync` and `ssh` are available, and warns when the installed copy differs from the one being
-installed (it never updates it behind your back).
+installed, then overwrites it.
 
-To install somewhere else:
+This is a user script: it installs under your own home, never with `sudo`. To pick another directory
+you own:
 
 ```bash
-PREFIX=/usr/local/bin sudo ./install.sh
+PREFIX="$HOME/.local/bin" ./install.sh
 ```
 
 There is no `--install` flag in the script itself: an installed copy cannot be expected to know

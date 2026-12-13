@@ -277,6 +277,22 @@ STATUS=$?
 assertPathExists "one bad directory does not stop the other directories" "$TEST_ENV_DIR/media/local/backup-vg--bkServers/remote/laura/var/log/sample.txt"
 assertPathExists "one bad directory does not stop the other hosts" "$TEST_ENV_DIR/media/local/backup-vg--bkServers/remote/homelab/etc/sample.txt"
 
+# The interactive menu must propagate a failure instead of exiting 0.
+if command -v script > /dev/null 2>&1; then
+  : > "$WORK_DIR/rsync-menu.log"
+  OUT="$(
+    printf '4\n1\n' | \
+    PATH="$WORK_DIR/bin-fail:$PATH" \
+    RSYNC_LOG="$WORK_DIR/rsync-menu.log" \
+    RSYNC_EXIT=23 \
+    script -qec "'$SCRIPT' --test" /dev/null 2>&1
+  )"
+  STATUS=$?
+  [ "$STATUS" -ne 0 ] && pass "the menu propagates a server backup failure" || fail "the menu propagates a server backup failure" "exit $STATUS"
+else
+  printf 'skip - the menu propagates a server backup failure (no script(1))\n'
+fi
+
 # ------------------------------------------------------------ install
 
 if [ -x "$SCRIPT_DIR/install.sh" ]; then
