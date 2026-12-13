@@ -16,16 +16,15 @@ TEST_ENV_DIR="/tmp/backupManager-testEnv"
 BASE_DIR=""
 SERVERS=(andrew laura homelab)
 DIRECTORIES=("/home" "/srv" "/var/log" "/etc" "/var/lib/docker/volumes")
+# Tasks accepted by --run. This is the single source of truth for validation.
+TASKS=(backupAllDataZ backupVirtManager backupServers syncBackups all)
 
-# Requested tasks, in command-line order.
-# Entries are either "<task>" or "<task>:<host>".
-RUNS=()
+# Requested tasks, in command-line order, as two parallel arrays.
+RUN_TASKS=()
+RUN_HOSTS=()
 
 # Populated by buildRsyncArgs, used by every task.
 RSYNC_ARGS=()
-
-# Status of a task: 0 while it succeeds, 1 as soon as one step fails.
-TASK_STATUS=0
 
 usage() {
   cat <<'EOF'
@@ -102,10 +101,13 @@ buildRsyncArgs() {
 }
 
 # Function to create a directory.
+# Quiet on purpose: the tasks print one line per step, and mkdir -v would add
+# noise to the journal.
 # Usage: createDir <directory_path>
 #   <directory_path>: The path of the directory to be created.
+# Returns non-zero when the directory cannot be created.
 createDir() {
-  mkdir -pv "$1"
+  mkdir -p "$1"
 }
 
 # Function to populate a directory with sample data
@@ -136,7 +138,7 @@ setupTestEnvironment() {
   printMessage "Setting up test environment in $BASE_DIR..."
 
   rm -rf "$BASE_DIR"
-  createDir "$BASE_DIR"
+  createDir "$BASE_DIR" || return 1
 
   local serverDirs=("home" "srv" "etc" "var/lib/docker/volumes" "var/log")
 
@@ -254,9 +256,14 @@ backupServers() {
     printMessage "Dest in test mode check: $backupBaseDir"
   fi
 
-  # Create the necessary directory structure
+  # Create the necessary directory structure. Without it the destination is
+  # missing, so the whole host is reported as failed instead of being synced
+  # somewhere unexpected.
   for dir in "${DIRECTORIES[@]}"; do
-    createDir "$backupBaseDir$dir"
+    if ! createDir "$backupBaseDir$dir"; then
+      printMessage "Failed to create $backupBaseDir$dir for $serverName."
+      return 1
+    fi
   done
 
   # Perform the rsync operation for each directory using sudo on the remote side
@@ -397,10 +404,13 @@ runTask() {
 # Function: isKnownTask
 # Description: returns 0 when the argument is a task name accepted by --run.
 isKnownTask() {
-  case "$1" in
-    backupAllDataZ|backupVirtManager|backupServers|syncBackups|all) return 0 ;;
-    *) return 1 ;;
-  esac
+  local task
+  for task in "${TASKS[@]}"; do
+    if [ "$1" = "$task" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Function: isKnownServer
@@ -415,35 +425,37 @@ isKnownServer() {
   return 1
 }
 
-# Function: validateRuns
-# Description: validates every requested task and host before the first rsync.
-# Prints usage on stderr and returns 2 on the first invalid entry.
-validateRuns() {
-  local entry task host
-  for entry in "${RUNS[@]}"; do
-    task="${entry%%:*}"
-    host=""
-    if [ "$entry" != "$task" ]; then
-      host="${entry#*:}"
-    fi
+# Function: requireKnownTask
+# Description: records a requested task after validating its name and host.
+# Validation happens while parsing, so an invalid command line exits 2 before
+# anything runs, including before the test environment is recreated.
+# Arguments:
+#   $1: the task name
+#   $2: an optional host, only accepted for backupServers
+# Returns: 0 on success, 2 on an unknown task or host.
+requireKnownTask() {
+  local task="$1"
+  local host="${2:-}"
 
-    if ! isKnownTask "$task"; then
-      printf 'Unknown task: %s\n\n' "$task" >&2
-      usage >&2
-      return 2
-    fi
+  if ! isKnownTask "$task"; then
+    printf 'Unknown task: %s\n\n' "$task" >&2
+    usage >&2
+    return 2
+  fi
 
-    if [ -n "$host" ] && ! isKnownServer "$host"; then
-      printf 'Unknown host: %s\n\n' "$host" >&2
-      usage >&2
-      return 2
-    fi
-  done
+  if [ -n "$host" ] && ! isKnownServer "$host"; then
+    printf 'Unknown host: %s\n\n' "$host" >&2
+    usage >&2
+    return 2
+  fi
+
+  RUN_TASKS+=("$task")
+  RUN_HOSTS+=("$host")
   return 0
 }
 
 # Function: parseArgs
-# Description: parses the command line into TEST_MODE and RUNS.
+# Description: parses the command line into TEST_MODE, RUN_TASKS and RUN_HOSTS.
 # Returns 0 to continue, 2 on an invalid argument. --help exits directly.
 parseArgs() {
   while [ $# -gt 0 ]; do
@@ -461,13 +473,14 @@ parseArgs() {
           return 2
         fi
         local task="$2"
+        local host=""
         shift 2
-        if [ "$task" = "backupServers" ] && [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
-          RUNS+=("$task:$1")
+        # A host only follows backupServers, and never looks like an option.
+        if [ "$task" = "backupServers" ] && [ $# -gt 0 ] && [ -n "$1" ] && [ "${1#--}" = "$1" ]; then
+          host="$1"
           shift
-        else
-          RUNS+=("$task")
-        fi ;;
+        fi
+        requireKnownTask "$task" "$host" || return 2 ;;
       *)
         printf 'Unknown argument: %s\n\n' "$1" >&2
         usage >&2
@@ -483,13 +496,10 @@ parseArgs() {
 # Returns 0 only when every requested task succeeded.
 runRequestedTasks() {
   local status=0
-  local entry task host
-  for entry in "${RUNS[@]}"; do
-    task="${entry%%:*}"
-    host=""
-    if [ "$entry" != "$task" ]; then
-      host="${entry#*:}"
-    fi
+  local index task host
+  for index in "${!RUN_TASKS[@]}"; do
+    task="${RUN_TASKS[$index]}"
+    host="${RUN_HOSTS[$index]}"
 
     if ! runTask "$task" "$host"; then
       printMessage "Task $task failed."
@@ -538,9 +548,6 @@ main() {
 
   parseArgs "$@" || return 2
 
-  # Every task and host is validated before anything runs.
-  validateRuns || return 2
-
   if [ "$TEST_MODE" = true ]; then
     printMessage "Test mode enabled"
     BASE_DIR="$TEST_ENV_DIR"
@@ -549,7 +556,7 @@ main() {
 
   printMessage "Backup Manager Initialized"
 
-  if [ ${#RUNS[@]} -eq 0 ]; then
+  if [ ${#RUN_TASKS[@]} -eq 0 ]; then
     if [ ! -t 0 ]; then
       printf 'No task requested and stdin is not a terminal: use --run <task> or --help.\n' >&2
       return 2

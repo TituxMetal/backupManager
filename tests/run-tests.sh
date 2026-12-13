@@ -122,8 +122,9 @@ done
 
 OUT="$HELP_OUTPUT"
 assertContains "--help documents the backupServers <host> form" "backupServers <host>"
-assertContains "--help documents --test" "--test"
-assertContains "--help documents exit code 2 for invalid input" "2"
+assertContains "--help documents --test" "/tmp/backupManager-testEnv"
+assertContains "--help documents the exit codes" "Exit codes"
+assertContains "--help documents exit code 2 for invalid input" "invalid argument"
 
 assertExit "-h behaves like --help" 0 runScript -h
 
@@ -133,7 +134,9 @@ assertExit "unknown argument exits 2" 2 runScript --nope
 assertExit "unknown task exits 2" 2 runScript --run bogus
 assertContains "unknown task prints usage" "Usage"
 assertExit "unknown host exits 2" 2 runScript --run backupServers bogus
+assertExit "an empty host is not read as every host" 2 runScript --run backupServers ""
 assertExit "--run without task exits 2" 2 runScript --run
+assertExit "an invalid task is rejected before --help is honoured" 2 runScript --run bogus --help
 
 # Validation happens before the first rsync: with a failing stub and an
 # assertion on the log staying empty, any rsync call would be visible.
@@ -217,7 +220,6 @@ else
   pass "no --progress when stdout is not a tty"
 fi
 
-OUT="$OUT"
 assertNotContains "no tput escape sequence when stdout is not a tty" "$(printf '\033')"
 
 # ------------------------------------------------------- failure paths
@@ -294,8 +296,11 @@ fi
 
 printf '\n# a local change\n' >> "$PREFIX_DIR/backupManager.sh"
 assertExit "install.sh still succeeds when the installed copy differs" 0 env PREFIX="$PREFIX_DIR" "$SCRIPT_DIR/install.sh"
-OUT="$OUT"
 assertContains "install.sh warns when the installed copy differs" "differs"
+
+# Installing over the clone itself must not try to copy the file onto itself.
+assertExit "install.sh succeeds when PREFIX is the clone" 0 env PREFIX="$SCRIPT_DIR" "$SCRIPT_DIR/install.sh"
+assertContains "install.sh reports that the clone needs no install" "nothing to install"
 
 # ------------------------------------------------------------ summary
 

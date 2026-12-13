@@ -110,8 +110,9 @@ printed so you can inspect it:
 ## Logging
 
 The script writes nothing to a log file: everything goes to stdout, so the systemd journal is the
-only log. With a non-tty stdout, `tput` and `rsync --progress` are skipped and each step is one plain
-line.
+only log. That journal is persistent (`/var/log/journal`, the same base as the rest of the journal,
+user units included), and nothing in the script rotates it. With a non-tty stdout, `tput` and
+`rsync --progress` are skipped and each step is one plain line.
 
 ```bash
 journalctl --user -u backupManager.service -f
