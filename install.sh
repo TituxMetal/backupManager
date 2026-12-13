@@ -6,9 +6,7 @@
 # Url: https://github.com/TituxMetal/backupManager
 # License: MIT License
 #
-# Run from the clone:
-#   ./install.sh
-#   PREFIX="$HOME/bin" ./install.sh
+# Run from the clone: ./install.sh
 
 set -u
 
