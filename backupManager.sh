@@ -256,22 +256,20 @@ backupServers() {
     printMessage "Dest in test mode check: $backupBaseDir"
   fi
 
-  # Create the necessary directory structure. Without it the destination is
-  # missing, so the whole host is reported as failed instead of being synced
-  # somewhere unexpected.
-  for dir in "${DIRECTORIES[@]}"; do
-    if ! createDir "$backupBaseDir$dir"; then
-      printMessage "Failed to create $backupBaseDir$dir for $serverName."
-      return 1
-    fi
-  done
-
-  # Perform the rsync operation for each directory using sudo on the remote side
+  # Perform the rsync operation for each directory using sudo on the remote side.
+  # Every directory is created right before its transfer: a destination that
+  # cannot be created fails that directory only, never the remaining ones.
   local status=0
   for dir in "${DIRECTORIES[@]}"; do
     if [ "$TEST_MODE" = true ]; then
       printMessage "Source in for loop: $fullServerName$dir/"
       printMessage "Dest in for loop: $backupBaseDir$dir/"
+    fi
+
+    if ! createDir "$backupBaseDir$dir"; then
+      printMessage "Failed to create $backupBaseDir$dir for $serverName."
+      status=1
+      continue
     fi
 
     printMessage "Starting backup of $dir from $serverName..."
@@ -527,14 +525,17 @@ selectBackupTask() {
     3) backupAllServers ;;
     4)
        echo "Select the server to backup:"
+       local selectedStatus=1
        select serverName in "${SERVERS[@]}"; do
          if [[ -n "$serverName" ]]; then
            backupServers "$serverName"
+           selectedStatus=$?
            break
          else
            echo "Invalid choice. Please select a valid server number."
          fi
-       done ;;
+       done
+       return "$selectedStatus" ;;
     5) syncBackups ;;
     6) runAllTasks ;;
     *)
