@@ -1,149 +1,203 @@
 # Backup Manager
 
-## Description
+A personal Bash script that mirrors backups with `rsync`:
 
-`backupManager.sh` is a Bash script designed to manage backups for various local and remote
-resources. The script provides options to backup specific directories, sync backups, and run all
-backup tasks. It also includes a test mode to simulate the backup process with sample data.
+- remote servers → the local `backup-vg--bkServers` slice;
+- local `AllDataZ--Local` → the homelab;
+- `~/virt-manager` → the local `backup-vg--bkVirtpool` slice;
+- both local mirrors → the homelab.
 
-## Features
+It does **not** create snapshots, deduplicate, encrypt, or keep history: every destination is a
+straight `rsync --delete` mirror of its source. If a file disappears at the source, it disappears at
+the destination on the next run.
 
-- Backup specific directories from local and remote servers
-- Synchronize local backups with a remote server
-- Run all backup tasks in a single command
-- Test mode to simulate backups with sample data
+## Prerequisites
 
-## Requirements
-
-- Bash
-- rsync
-- ssh
-- sudo
+- `bash` 4 or newer;
+- `rsync`, locally and on every remote host;
+- `ssh`, with a key able to log in as `supertux` on the remote hosts;
+- remote `sudo` for `rsync` (the server backups run as `--rsync-path="sudo rsync"`, because
+  `/var/lib/docker/volumes` and `/var/log` are not readable otherwise).
 
 ## Installation
-
-### Clone the repository
 
 ```bash
 git clone https://github.com/TituxMetal/backupManager.git
 cd backupManager
+./install.sh
 ```
 
-### Make the script executable
+`install.sh` copies `backupManager.sh` to `${PREFIX:-$HOME/bin}/` with mode `755`, checks that
+`rsync` and `ssh` are available, and warns when the installed copy differs from the one being
+installed (it never updates it behind your back).
+
+To install somewhere else:
 
 ```bash
-chmod +x backupManager.sh
+PREFIX=/usr/local/bin sudo ./install.sh
 ```
+
+There is no `--install` flag in the script itself: an installed copy cannot be expected to know
+where the clone lives.
 
 ## Usage
 
-### Normal Mode
-
-To run the script in normal mode, simply execute:
-
 ```bash
-./backupManager.sh
+backupManager.sh --help
 ```
 
-### Test Mode
+### Interactive menu
 
-To run the script in test mode, which sets up a test environment and simulates the backup process
-with sample data, use the --test parameter:
+With no argument and a terminal on stdin, the script opens a menu:
 
-```bash
-./backupManager.sh --test
+```
+1. Backup local AllDataZ to homelab
+2. Backup virt-manager
+3. Backup all servers
+4. Backup a specific server
+5. Sync local backups with homelab
+6. Run all backup tasks
 ```
 
-### Backup Tasks
+### Non-interactive tasks
 
-When you run the script, you will be prompted to select a backup task:
+`--run` executes a task directly, without the menu, and is repeatable; tasks run in the order given:
 
-1. **Backup local AllDataZ to homelab**
-2. **Backup virt-manager**
-3. **Backup all servers**
-4. **Backup a specific server**
-5. **Sync local backups with homelab**
-6. **Run all backup tasks**
+| Command | Effect |
+|---|---|
+| `backupManager.sh --run backupAllDataZ` | local `AllDataZ--Local` → homelab |
+| `backupManager.sh --run backupVirtManager` | `~/virt-manager` → `backup-vg--bkVirtpool` |
+| `backupManager.sh --run backupServers` | every host of `SERVERS` |
+| `backupManager.sh --run backupServers laura` | one host only |
+| `backupManager.sh --run syncBackups` | servers mirror + virt-manager mirror → homelab |
+| `backupManager.sh --run all` | all of the above, in menu order |
 
-Select the appropriate option by entering the corresponding number.
+Examples:
+
+```bash
+backupManager.sh --run backupServers --run syncBackups   # the routine run
+backupManager.sh --run backupServers laura
+backupManager.sh --test --run all
+```
+
+Every task name and every host name is validated **before the first `rsync`**: an unknown task or
+an unknown host prints usage on stderr and exits `2` without running anything.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | every requested task succeeded |
+| `1` | at least one task, or one directory, failed |
+| `2` | invalid argument, unknown task, unknown host, or no task with a non-tty stdin |
+
+Every requested task runs: a failure on one host or one directory is reported and does not abort the
+next one. The exit code is non-zero as soon as anything failed, so a scheduler can see the failure.
+
+## Test mode
+
+`--test` moves the whole environment to `/tmp/backupManager-testEnv`: every source and destination
+path, including the remote ones, is rewritten under that directory, so nothing under `/media/local`
+is touched. The directory is recreated at the start of each run, left in place afterwards, and
+printed so you can inspect it:
+
+```bash
+./backupManager.sh --test --run backupServers
+```
+
+`--test` combines with `--run`, which is how the non-interactive paths are exercised.
+
+## Logging
+
+The script writes nothing to a log file: everything goes to stdout, so the systemd journal is the
+only log. With a non-tty stdout, `tput` and `rsync --progress` are skipped and each step is one plain
+line.
+
+```bash
+journalctl --user -u backupManager.service -f
+```
 
 ## Configuration
 
-### Servers
+There is no configuration file, and no plan to add one: this is a personal tool, and the arrays
+below are edited in `backupManager.sh` (and then reinstalled with `./install.sh`).
 
-The script is configured to backup data from the following servers:
+| What | Where |
+|---|---|
+| Hosts to back up | `SERVERS` array at the top of the script (`andrew laura homelab`) |
+| Where a host lands | `backupBaseDir` in `backupServers()`, default `/media/local/backup-vg--bkServers/remote/<host>` |
+| Remote login | `fullServerName` in `backupServers()`, default `supertux@<host>.lgdweb.ovh` |
+| Directories backed up per host | `DIRECTORIES` array (`/home`, `/srv`, `/var/log`, `/etc`, `/var/lib/docker/volumes`) |
+| AllDataZ source and destination | `localAllDataZ` and `remoteHomelabAllDataZ` in `backupAllDataZ()` |
+| AllDataZ excludes | the `--exclude=` arguments passed to `buildRsyncArgs` in `backupAllDataZ()` |
+| virt-manager source and destination | `virtManagerDir` and `backupDir` in `backupVirtManager()` |
+| Homelab mirrors | `homelabBackupDir` in `syncServersBackups()`, `homelabVirtBackupDir` in `syncVirtManagerBackup()` |
+| Server excludes | the `--exclude=` arguments passed to `buildRsyncArgs` in `backupServers()` |
+| Test environment | `TEST_ENV_DIR`, `/tmp/backupManager-testEnv` |
 
-- **`andrew`**
-- **`laura`**
-- **`homelab`**
+The common `rsync` options live in `buildRsyncArgs()`; `--sparse` is mandatory on the virt-manager
+paths, because `.qcow2` images are sparse files and a copy without it fills the holes.
 
-You can modify the `SERVERS` array in the script to include or exclude servers as needed.
+## Tests
 
-### Directories
+```bash
+./tests/run-tests.sh
+```
 
-The script backs up the following directories from each server:
+The suite runs entirely against `/tmp/backupManager-testEnv`. Failure paths use a stub `rsync`
+first in `PATH`, so no network access is needed.
 
-- **`/home`**
-- **`/srv`**
-- **`/etc`**
-- **`/var/lib/docker/volumes`**
-- **`/var/log`**
+## Scheduling
 
-You can modify the `directories` array in the `backupServers` function to include or exclude
-directories as needed.
+Routine run every 6 h with a systemd **user** timer. Units live in `~/.config/systemd/user/`, not in
+this repository — they are machine-specific. `%h` is used so nothing personal appears in them.
 
-## Functions
+`~/.config/systemd/user/backupManager.service`:
 
-`printMessage`
+```ini
+[Unit]
+Description=backupManager run
 
-Prints a formatted message to the terminal.
+[Service]
+Type=oneshot
+# ssh needs the forwarded gpg-agent socket, set at unit level only.
+Environment=SSH_AUTH_SOCK=%t/gnupg/S.gpg-agent.ssh
+ExecStart=%h/bin/backupManager.sh --run backupServers --run syncBackups
+```
 
-`handleError`
+`~/.config/systemd/user/backupManager.timer`:
 
-Handles errors and exits the script if an error occurs.
+```ini
+[Unit]
+Description=backupManager every 6 hours
 
-`createDir`
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+Unit=backupManager.service
 
-Creates a directory.
+[Install]
+WantedBy=timers.target
+```
 
-`populateDir`
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now backupManager.timer
+journalctl --user -u backupManager.service
+```
 
-Populates a directory with sample data.
+Notes:
 
-`setupTestEnvironment`
-
-Sets up the test environment for the script by creating necessary directories and populating them
-with sample data.
-
-`backupAllDataZ`
-
-Backs up all data from `localAllDataZ` to `remoteHomelabAllDataZ` using rsync.
-
-`backupVirtManager`
-
-Backs up the `virt-manager` directory using rsync.
-
-`backupServers`
-
-Backs up specified directories on a remote server using rsync.
-
-`syncBackups`
-
-Synchronizes backups from a local directory to a remote directory using rsync.
-
-`selectBackupTask`
-
-Displays a menu of backup tasks and performs the selected task based on user input.
+- `loginctl enable-linger` is intentionally **not** used: the session stays open, and if it dies the
+  backups must fail loudly instead of silently running without the ssh agent.
+- Set `SSH_AUTH_SOCK` at unit level, never with `systemctl --user set-environment` or
+  `environment.d`: both are overwritten by `gcr-ssh-agent.socket`.
+- `backupAllDataZ` and `backupVirtManager` stay manual.
 
 ## License
 
-This project is licensed under the MIT License. See the LICENSE file for details.
+MIT.
 
 ## Author
 
 Titux Metal <tituxmetal[at]lgdweb[dot]fr>
-
-## Acknowledgments
-
-Special thanks to the open-source community for providing the tools and resources that made this
-project possible.
