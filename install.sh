@@ -8,7 +8,7 @@
 #
 # Run from the clone:
 #   ./install.sh
-#   PREFIX="$HOME/.local/bin" ./install.sh
+#   PREFIX="$HOME/bin" ./install.sh
 
 set -u
 

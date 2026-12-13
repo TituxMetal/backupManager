@@ -31,11 +31,11 @@ cd backupManager
 `rsync` and `ssh` are available, and warns when the installed copy differs from the one being
 installed, then overwrites it.
 
-This is a user script: it installs under your own home, never with `sudo`. To pick another directory
-you own:
+This is a user script: it installs under your own home, never with `sudo`. The default target is
+`$HOME/bin`; set `PREFIX` to install somewhere else you own:
 
 ```bash
-PREFIX="$HOME/.local/bin" ./install.sh
+PREFIX="$HOME/bin" ./install.sh
 ```
 
 There is no `--install` flag in the script itself: an installed copy cannot be expected to know
