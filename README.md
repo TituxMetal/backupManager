@@ -81,9 +81,25 @@ an unknown host prints usage on stderr and exits `2` without running anything.
 | `0` | every requested task succeeded |
 | `1` | at least one task, or one directory, failed |
 | `2` | invalid argument, unknown task, unknown host, or no task with a non-tty stdin |
+| `3` | another run is already in progress |
 
 Every requested task runs: a failure on one host or one directory is reported and does not abort the
 next one. The exit code is non-zero as soon as anything failed, so a scheduler can see the failure.
+
+### One run at a time
+
+Every run takes an exclusive `flock` on `${XDG_RUNTIME_DIR:-/tmp}/backupManager.lock` before it
+touches a destination, the test environment included. A second run started while the first one is
+still working exits `3` instead of interleaving with it: two concurrent `rsync --delete` passes on
+the same mirror can delete files the other one is still transferring. The lock is released when the
+process exits, however it exits.
+
+### Desktop notification
+
+A `--run` sequence that succeeds ends with a `notify-send` notification summarising the tasks that
+ran, so a scheduled run leaves a visible trace. It is best effort: no `notify-send` on `PATH`, no
+session bus, or a failing notification is ignored and never changes the exit code. A failed run is
+not notified; it is visible as a failed unit and in the exit code.
 
 ## Test mode
 
@@ -104,6 +120,11 @@ The script writes nothing to a log file: everything goes to stdout, so the syste
 only log. That journal is persistent (`/var/log/journal`, the same base as the rest of the journal,
 user units included), and nothing in the script rotates it. With a non-tty stdout, `tput` and
 `rsync --progress` are skipped and each step is one plain line.
+
+Every remote `rsync` is started with `-e "$SSH_COMMAND"`, which carries `BatchMode=yes`,
+`ConnectTimeout=30`, `ServerAliveInterval=60` and `ServerAliveCountMax=5`. A host that is down or a
+connection that dies is therefore reported as a failure within minutes instead of hanging: a stuck
+`ssh` would keep the unit active and make the timer skip every later tick without a trace.
 
 ```bash
 journalctl --user -u backupManager.service -f
@@ -152,6 +173,8 @@ Description=backupManager run
 
 [Service]
 Type=oneshot
+# A run that never returns must not outlive the 6 h cadence.
+TimeoutStartSec=5h
 # ssh needs the forwarded gpg-agent socket, set at unit level only.
 Environment=SSH_AUTH_SOCK=%t/gnupg/S.gpg-agent.ssh
 ExecStart=%h/bin/backupManager.sh --run backupServers --run syncBackups
@@ -182,6 +205,8 @@ Notes:
 
 - `loginctl enable-linger` is intentionally **not** used: the session stays open, and if it dies the
   backups must fail loudly instead of silently running without the ssh agent.
+- `TimeoutStartSec=5h` is shorter than the 6 h cadence on purpose: a hung run is killed before the
+  next tick would be swallowed by it.
 - Set `SSH_AUTH_SOCK` at unit level, never with `systemctl --user set-environment` or
   `environment.d`: both are overwritten by `gcr-ssh-agent.socket`.
 - `backupAllDataZ` and `backupVirtManager` stay manual.

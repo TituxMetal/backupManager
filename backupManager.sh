@@ -4,8 +4,8 @@
 # Description: Manage backups for various local and remote resources.
 # Author: Titux Metal <tituxmetal[at]lgdweb[dot]fr>
 # Url: https://github.com/TituxMetal/backupManager
-# Version: 2.0
-# Revision: 2026.12.13
+# Version: 2.1
+# Revision: 2026.12.14
 # License: MIT License
 
 # Global variables
@@ -18,6 +18,15 @@ SERVERS=(andrew laura homelab)
 DIRECTORIES=("/home" "/srv" "/var/log" "/etc" "/var/lib/docker/volumes")
 # Tasks accepted by --run. This is the single source of truth for validation.
 TASKS=(backupAllDataZ backupVirtManager backupServers syncBackups all)
+
+# Single-instance lock: the timer and a manual run must never write to the same
+# --delete mirror at the same time.
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/backupManager.lock"
+
+# ssh options applied to every remote rsync. An unreachable host or a dead
+# connection has to fail within minutes: without them a stuck ssh keeps the
+# unit active forever and the timer silently skips every later tick.
+SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=60 -o ServerAliveCountMax=5"
 
 # Requested tasks, in command-line order, as two parallel arrays.
 RUN_TASKS=()
@@ -55,9 +64,12 @@ Exit codes:
   0  every requested task succeeded
   1  at least one task or one directory failed
   2  invalid argument, unknown task, unknown host, or no task without a terminal
+  3  another run is already in progress (single-instance lock)
 
 Output goes to the standard output: capture it with the systemd journal
 (journalctl --user -u backupManager.service -f). No log file is written.
+A --run sequence that succeeds also raises a desktop notification when
+notify-send is available; a failed one stays visible through the exit code.
 
 Examples:
   backupManager.sh --help
@@ -84,6 +96,18 @@ printMessage() {
   else
     echo -en "${message}\n"
   fi
+}
+
+# Function to report a successful --run sequence on the desktop, so a scheduled
+# run leaves a visible trace. Best effort: a missing notify-send, a missing
+# session bus or a failing notification never changes the exit code.
+# Usage: notifySuccess <tasks...>
+# Arguments:
+#   - tasks: the task names that ran, joined in the message
+notifySuccess() {
+  command -v notify-send > /dev/null 2>&1 || return 0
+  notify-send --app-name=backupManager "Backup Manager" "Run succeeded: $*" > /dev/null 2>&1
+  return 0
 }
 
 # Function to build the common rsync arguments.
@@ -190,7 +214,7 @@ backupAllDataZ() {
 
   printMessage "Starting backup of AllDataZ..."
 
-  if rsync "${RSYNC_ARGS[@]}" "$localAllDataZ/" "$remoteHomelabAllDataZ/"; then
+  if rsync -e "$SSH_COMMAND" "${RSYNC_ARGS[@]}" "$localAllDataZ/" "$remoteHomelabAllDataZ/"; then
     printMessage "Backup of AllDataZ completed successfully."
     return 0
   fi
@@ -275,7 +299,7 @@ backupServers() {
     printMessage "Starting backup of $dir from $serverName..."
 
     # No "||": rsync failures must be visible in its exit code.
-    if rsync -e "ssh" "${RSYNC_ARGS[@]}" --rsync-path="sudo rsync" "$fullServerName$dir/" "$backupBaseDir$dir/"; then
+    if rsync -e "$SSH_COMMAND" "${RSYNC_ARGS[@]}" --rsync-path="sudo rsync" "$fullServerName$dir/" "$backupBaseDir$dir/"; then
       printMessage "Backup of $dir from $serverName completed successfully."
     else
       printMessage "Failed to backup $dir from $serverName."
@@ -317,7 +341,7 @@ syncServersBackups() {
 
   printMessage "Starting sync of servers backups with homelab..."
 
-  if rsync "${RSYNC_ARGS[@]}" "$localRemoteDir/" "$homelabBackupDir/"; then
+  if rsync -e "$SSH_COMMAND" "${RSYNC_ARGS[@]}" "$localRemoteDir/" "$homelabBackupDir/"; then
     printMessage "Sync of servers backups with homelab completed successfully."
     return 0
   fi
@@ -344,7 +368,7 @@ syncVirtManagerBackup() {
 
   printMessage "Starting sync of virt-manager backup with homelab..."
 
-  if rsync "${RSYNC_ARGS[@]}" "$localVirtBackupDir/" "$homelabVirtBackupDir/"; then
+  if rsync -e "$SSH_COMMAND" "${RSYNC_ARGS[@]}" "$localVirtBackupDir/" "$homelabVirtBackupDir/"; then
     printMessage "Sync of virt-manager backup with homelab completed successfully."
     return 0
   fi
@@ -488,6 +512,26 @@ parseArgs() {
   return 0
 }
 
+# Function: acquireLock
+# Description: takes the single-instance lock for the whole run. The descriptor
+# stays open until the process exits, which releases it. Two runs sharing a
+# --delete destination can delete what the other one is transferring, so the
+# second one gives up immediately instead of interleaving.
+# Returns 0 when the lock is held, 3 when another run holds it.
+acquireLock() {
+  if ! exec 9>"$LOCK_FILE"; then
+    printf 'Cannot open the lock file: %s\n' "$LOCK_FILE" >&2
+    return 3
+  fi
+
+  if ! flock -n 9; then
+    printf 'Another backupManager run is in progress (%s).\n' "$LOCK_FILE" >&2
+    return 3
+  fi
+
+  return 0
+}
+
 # Function: runRequestedTasks
 # Description: runs every task collected from --run, in order.
 # All requested tasks run: a failure on one is reported and does not abort the next.
@@ -549,6 +593,9 @@ main() {
 
   parseArgs "$@" || return 2
 
+  # Taken before anything touches a destination, the test environment included.
+  acquireLock || return 3
+
   if [ "$TEST_MODE" = true ]; then
     printMessage "Test mode enabled"
     BASE_DIR="$TEST_ENV_DIR"
@@ -566,7 +613,12 @@ main() {
     return $?
   fi
 
-  runRequestedTasks
+  local status=0
+  runRequestedTasks || status=$?
+  if [ "$status" -eq 0 ]; then
+    notifySuccess "${RUN_TASKS[*]}"
+  fi
+  return "$status"
 }
 
 main "$@"

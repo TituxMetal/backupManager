@@ -18,6 +18,17 @@ TEST_ENV_DIR="/tmp/backupManager-testEnv"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+# The real notify-send must not pop up on every successful test run. This no-op
+# stub is shared by the whole suite; the notification test prepends its own
+# logging stub, which wins.
+mkdir -p "$WORK_DIR/bin-noise"
+cat > "$WORK_DIR/bin-noise/notify-send" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+chmod +x "$WORK_DIR/bin-noise/notify-send"
+export PATH="$WORK_DIR/bin-noise:$PATH"
+
 PASSED=0
 FAILED=0
 
@@ -125,6 +136,7 @@ assertContains "--help documents the backupServers <host> form" "backupServers <
 assertContains "--help documents --test" "/tmp/backupManager-testEnv"
 assertContains "--help documents the exit codes" "Exit codes"
 assertContains "--help documents exit code 2 for invalid input" "invalid argument"
+assertContains "--help documents exit code 3 for a concurrent run" "single-instance lock"
 
 assertExit "-h behaves like --help" 0 runScript -h
 
@@ -291,6 +303,78 @@ if command -v script > /dev/null 2>&1; then
   [ "$STATUS" -ne 0 ] && pass "the menu propagates a server backup failure" || fail "the menu propagates a server backup failure" "exit $STATUS"
 else
   printf 'skip - the menu propagates a server backup failure (no script(1))\n'
+fi
+
+# ------------------------------------------------------ single-instance lock
+
+# A slow stub keeps the first run inside its critical section.
+mkdir -p "$WORK_DIR/bin-slow"
+cat > "$WORK_DIR/bin-slow/rsync" <<'STUB'
+#!/bin/bash
+sleep 2
+exit 0
+STUB
+chmod +x "$WORK_DIR/bin-slow/rsync"
+
+PATH="$WORK_DIR/bin-slow:$PATH" "$SCRIPT" --test --run backupAllDataZ > /dev/null 2>&1 &
+FIRST_PID=$!
+sleep 1
+
+OUT="$(PATH="$WORK_DIR/bin-slow:$PATH" "$SCRIPT" --test --run backupAllDataZ 2>&1)"
+STATUS=$?
+
+wait "$FIRST_PID"
+FIRST_STATUS=$?
+
+[ "$FIRST_STATUS" -eq 0 ] && pass "the first concurrent run succeeds" || fail "the first concurrent run succeeds" "exit $FIRST_STATUS"
+[ "$STATUS" -eq 3 ] && pass "a concurrent run exits 3" || fail "a concurrent run exits 3" "exit $STATUS"
+assertContains "a concurrent run explains itself" "Another backupManager run is in progress"
+
+assertExit "the lock is released once the first run exits" 0 runScript --test --run backupAllDataZ
+
+# ------------------------------------------------------------ notification
+
+mkdir -p "$WORK_DIR/bin-notify"
+cat > "$WORK_DIR/bin-notify/notify-send" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$NOTIFY_LOG"
+STUB
+chmod +x "$WORK_DIR/bin-notify/notify-send"
+
+: > "$WORK_DIR/notify.log"
+OUT="$(
+  PATH="$WORK_DIR/bin-notify:$PATH" \
+  NOTIFY_LOG="$WORK_DIR/notify.log" \
+  "$SCRIPT" --test --run syncBackups 2>&1
+)"
+STATUS=$?
+[ "$STATUS" -eq 0 ] && pass "the notified run succeeds" || fail "the notified run succeeds" "exit $STATUS"
+if grep -Fq "Run succeeded: syncBackups" "$WORK_DIR/notify.log"; then
+  pass "a successful run notifies the desktop"
+else
+  fail "a successful run notifies the desktop" "notification log empty or unexpected"
+fi
+
+# A failed run must stay silent: the exit code is the signal.
+mkdir -p "$WORK_DIR/bin-notify-fail"
+cat > "$WORK_DIR/bin-notify-fail/rsync" <<'STUB'
+#!/bin/bash
+exit 23
+STUB
+chmod +x "$WORK_DIR/bin-notify-fail/rsync"
+cp "$WORK_DIR/bin-notify/notify-send" "$WORK_DIR/bin-notify-fail/notify-send"
+: > "$WORK_DIR/notify-fail.log"
+OUT="$(
+  PATH="$WORK_DIR/bin-notify-fail:$PATH" \
+  NOTIFY_LOG="$WORK_DIR/notify-fail.log" \
+  "$SCRIPT" --test --run syncBackups 2>&1
+)"
+STATUS=$?
+[ "$STATUS" -ne 0 ] && pass "the silent run fails" || fail "the silent run fails" "exit $STATUS"
+if [ -s "$WORK_DIR/notify-fail.log" ]; then
+  fail "a failed run does not notify" "notification was sent"
+else
+  pass "a failed run does not notify"
 fi
 
 # ------------------------------------------------------------ install
