@@ -162,8 +162,9 @@ first in `PATH`, so no network access is needed.
 
 ## Scheduling
 
-Routine run every 6 h with a systemd **user** timer. Units live in `~/.config/systemd/user/`, not in
-this repository — they are machine-specific. `%h` is used so nothing personal appears in them.
+Routine run at fixed wall-clock hours (05:00, 11:00, 17:00, 23:00) with a systemd **user**
+timer. Units live in `~/.config/systemd/user/`, not in this repository — they are
+machine-specific. `%h` is used so nothing personal appears in them.
 
 `~/.config/systemd/user/backupManager.service`:
 
@@ -184,16 +185,24 @@ ExecStart=%h/bin/backupManager.sh --run backupServers --run syncBackups
 
 ```ini
 [Unit]
-Description=backupManager every 6 hours
+Description=backupManager at fixed hours
 
 [Timer]
-OnBootSec=15min
-OnUnitActiveSec=6h
+# Fixed wall-clock slots, so a reboot never shifts the schedule. A run started
+# by hand does not move it either.
+OnCalendar=*-*-* 05,11,17,23:00:00
+# A missed slot is skipped: the next one is only a few hours away, and a
+# catch-up run right after boot would meet a cold gpg cache anyway.
+Persistent=false
 Unit=backupManager.service
 
 [Install]
 WantedBy=timers.target
 ```
+
+`OnCalendar` is a calendar timer, not a monotonic one: the four slots stay put across reboots
+and manual starts. Use `systemd-analyze calendar '*-*-* 05,11,17,23:00:00'` to check the next
+elapses.
 
 ```bash
 systemctl --user daemon-reload
@@ -205,8 +214,12 @@ Notes:
 
 - `loginctl enable-linger` is intentionally **not** used: the session stays open, and if it dies the
   backups must fail loudly instead of silently running without the ssh agent.
-- `TimeoutStartSec=5h` is shorter than the 6 h cadence on purpose: a hung run is killed before the
-  next tick would be swallowed by it.
+- `TimeoutStartSec=5h` is shorter than the 6 h gap between slots on purpose: a hung run is killed
+  before the next slot would be swallowed by it.
+- `Persistent=false` is deliberate: a slot missed while the machine was off is skipped, never
+  replayed at boot. After a reboot the gpg cache is empty anyway, so a manual run (or the next
+  slot, once the key has been unlocked by hand) is the intended way back in. A manual run does not
+  move the schedule.
 - Set `SSH_AUTH_SOCK` at unit level, never with `systemctl --user set-environment` or
   `environment.d`: both are overwritten by `gcr-ssh-agent.socket`.
 - `backupAllDataZ` and `backupVirtManager` stay manual.
